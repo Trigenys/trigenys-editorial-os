@@ -8,7 +8,9 @@ This test suite models that distinction so a regression fails without deploying.
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
+import json
 import sys
 import types
 import unittest
@@ -123,6 +125,14 @@ def load_worker():
     return module
 
 
+def access_assertion(claims):
+    def segment(value):
+        raw = json.dumps(value).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return f"{segment({'alg': 'RS256'})}.{segment(claims)}.signature"
+
+
 class OperatorAccessBridgeTests(unittest.TestCase):
     def setUp(self):
         self.worker = load_worker()
@@ -192,6 +202,54 @@ class OperatorAccessBridgeTests(unittest.TestCase):
             )
         )
         self.assertEqual(result["status"], 401)
+
+    def test_service_token_assertion_becomes_service_actor(self):
+        incoming = PythonSDKRequest(
+            "/api/operator/runs",
+            {
+                "Cf-Access-Jwt-Assertion": access_assertion(
+                    {"common_name": "abc123.access", "sub": ""}
+                ),
+                "X-Editorial-Verified-Actor": "client-fraud",
+            },
+        )
+        forwarded = asyncio.run(self.entrypoint.fetch(incoming))
+        self.assertIsInstance(forwarded, NativeJSRequest)
+        self.assertEqual(
+            forwarded.headers.get("X-Editorial-Verified-Actor"),
+            "access-service-token:abc123.access",
+        )
+        self.assertEqual(
+            forwarded.headers.get("Authorization"), "Bearer private-worker-token"
+        )
+
+    def test_user_assertion_without_email_header_fails_closed(self):
+        result = asyncio.run(
+            self.entrypoint.fetch(
+                PythonSDKRequest(
+                    "/api/operator/runs",
+                    {
+                        "Cf-Access-Jwt-Assertion": access_assertion(
+                            {"email": "editor@trigenys.com", "common_name": "x"}
+                        )
+                    },
+                )
+            )
+        )
+        self.assertEqual(result["status"], 401)
+
+    def test_malformed_assertion_fails_closed(self):
+        for assertion in ("a.!!!.c", "only-one-part", access_assertion(["list"])):
+            with self.subTest(assertion=assertion):
+                result = asyncio.run(
+                    self.entrypoint.fetch(
+                        PythonSDKRequest(
+                            "/api/operator/runs",
+                            {"Cf-Access-Jwt-Assertion": assertion},
+                        )
+                    )
+                )
+                self.assertEqual(result["status"], 401)
 
     def test_missing_server_secret_fails_closed(self):
         self.entrypoint.env.EDITORIAL_OS_OPERATOR_TOKEN = None

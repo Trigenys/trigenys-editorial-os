@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import base64
+import json
 from urllib.parse import quote, urlparse
 
 import asgi
-from js import Request as JSRequest
-from workers import Response, WorkerEntrypoint
-
 from editorial_os_api.config import Settings
 from editorial_os_api.main import create_app
+from js import Request as JSRequest
+from workers import Response, WorkerEntrypoint
 
 
 def _text(value: object | None) -> str | None:
@@ -15,6 +16,42 @@ def _text(value: object | None) -> str | None:
         return None
     raw = str(value).strip()
     return raw or None
+
+
+SERVICE_TOKEN_ACTOR_PREFIX = "access-service-token:"
+
+
+def _assertion_claims(assertion: str) -> dict[str, object]:
+    """Decode the payload of the Access JWT already validated at the edge.
+
+    The Worker is only reachable through Cloudflare Access, which verifies the
+    signature before forwarding. Malformed assertions yield no claims and
+    therefore no identity (fail closed).
+    """
+    parts = assertion.split(".")
+    if len(parts) != 3:
+        return {}
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+    except (ValueError, UnicodeError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def _access_identity(request: object, assertion: str) -> str | None:
+    """Return the verified Access identity: a user email or a service token."""
+    email = _text(request.headers.get("Cf-Access-Authenticated-User-Email"))
+    if email is not None:
+        return email
+    claims = _assertion_claims(assertion)
+    if _text(claims.get("email")) is not None:
+        # A user assertion without the forwarded email header is inconsistent.
+        return None
+    common_name = _text(claims.get("common_name"))
+    if common_name is None:
+        return None
+    return f"{SERVICE_TOKEN_ACTOR_PREFIX}{common_name}"
 
 
 def _bool(value: object | None, *, default: bool = False) -> bool:
@@ -82,7 +119,7 @@ class Default(WorkerEntrypoint):
                     {"detail": "Cloudflare Access authentication is required."},
                     status=401,
                 )
-            identity = _text(request.headers.get("Cf-Access-Authenticated-User-Email"))
+            identity = _access_identity(request, assertion)
             if identity is None or len(identity) > 255:
                 return Response.json(
                     {"detail": "Verified Cloudflare Access identity is required."},
