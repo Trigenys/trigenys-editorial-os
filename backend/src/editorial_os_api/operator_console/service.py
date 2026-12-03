@@ -84,6 +84,7 @@ class OperatorConsoleService:
         updated_after: datetime | None = None,
         updated_before: datetime | None = None,
         limit: int = 50,
+        include_source_urls: bool = False,
     ) -> list[OperatorRunSummary]:
         with self.session_factory() as session:
             statement = select(WorkflowRun).order_by(WorkflowRun.updated_at.desc())
@@ -136,11 +137,20 @@ class OperatorConsoleService:
                 list(latest_topics.values()),
             )
 
+            topic_source_urls = (
+                self._topic_source_name_map(
+                    session, list(latest_topics.values()), canonical_urls=True
+                )
+                if include_source_urls
+                else {}
+            )
+
             return [
                 self._summary(
                     run,
                     latest_topics.get(run.id),
                     source_names=topic_source_names.get(run.id, []),
+                    source_urls=topic_source_urls.get(run.id, []),
                 )
                 for run in runs
             ]
@@ -444,6 +454,7 @@ class OperatorConsoleService:
         topic: TopicCandidate | None,
         *,
         source_names: list[str] | None = None,
+        source_urls: list[str] | None = None,
     ) -> OperatorRunSummary:
         pending_gate = self.workflow_engine.pending_gate_for_run(run)
         return OperatorRunSummary(
@@ -467,6 +478,7 @@ class OperatorConsoleService:
                 topic.proposed_format if topic is not None else None
             ),
             topic_sources=source_names or [],
+            topic_source_urls=source_urls or [],
             pending_gate=pending_gate.value if pending_gate is not None else None,
             created_at=run.created_at,
             updated_at=run.updated_at,
@@ -476,6 +488,8 @@ class OperatorConsoleService:
     def _topic_source_name_map(
         session: Session,
         topics: list[TopicCandidate],
+        *,
+        canonical_urls: bool = False,
     ) -> dict[UUID, list[str]]:
         topic_items: dict[UUID, list[UUID]] = {}
         item_ids: set[UUID] = set()
@@ -491,7 +505,10 @@ class OperatorConsoleService:
         source_name_by_item = {
             source_item_id: source_name
             for source_item_id, source_name in session.execute(
-                select(SourceItem.id, Source.name)
+                select(
+                    SourceItem.id,
+                    SourceItem.canonical_url if canonical_urls else Source.name,
+                )
                 .join(Source, SourceItem.source_id == Source.id)
                 .where(SourceItem.id.in_(item_ids))
             )

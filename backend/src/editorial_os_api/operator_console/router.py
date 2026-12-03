@@ -108,6 +108,29 @@ def list_runs(
     )
 
 
+@router.get("/radar/proposals", response_model=list[OperatorRunSummary])
+def radar_proposals(
+    request: Request,
+    vertical: Annotated[str, Query(min_length=1, max_length=120)],
+    updated_after: datetime | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[OperatorRunSummary]:
+    # The Cloudflare transport separately confines the dedicated service
+    # identity to this GET route and its configured vertical.
+    return [
+        run
+        for run in _service(request).list_runs(
+            vertical=vertical,
+            status=WorkflowStatus.CANDIDATE,
+            topic_decision="PROPOSE",
+            updated_after=updated_after,
+            limit=limit,
+            include_source_urls=True,
+        )
+        if run.topic_decision == "PROPOSE" and run.pending_gate == "A"
+    ]
+
+
 @router.get("/runs/{workflow_run_id}", response_model=OperatorRunDetail)
 def run_detail(workflow_run_id: UUID, request: Request) -> OperatorRunDetail:
     try:

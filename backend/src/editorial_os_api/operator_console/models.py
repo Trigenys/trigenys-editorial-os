@@ -35,6 +35,7 @@ class OperatorRunSummary(OperatorModel):
     topic_proposed_angle: str | None = None
     topic_proposed_format: str | None = None
     topic_sources: list[str] = Field(default_factory=list)
+    topic_source_urls: list[str] = Field(default_factory=list)
     pending_gate: str | None = None
     created_at: datetime
     updated_at: datetime
