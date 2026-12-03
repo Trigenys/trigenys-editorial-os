@@ -119,6 +119,24 @@ def test_operator_queue_filters_and_never_exposes_run_context() -> None:
     assert "must-never-reach-browser" not in detail.text
 
 
+def test_radar_queue_is_read_only_and_vertical_scoped() -> None:
+    run, _ = _candidate_run()
+    response = client.get(
+        "/api/operator/radar/proposals",
+        params={"vertical": "operator-fixture", "limit": 100},
+    )
+    assert response.status_code == 200
+    rows = response.json()
+    assert any(item["id"] == str(run.id) for item in rows)
+    assert all(item["vertical_key"] == "operator-fixture" for item in rows)
+    assert all(item["topic_decision"] == "PROPOSE" for item in rows)
+    assert all(item["pending_gate"] == "A" for item in rows)
+    assert all("topic_source_urls" in item for item in rows)
+    assert "must-never-reach-browser" not in response.text
+    assert client.get("/api/operator/radar/proposals").status_code == 422
+    assert client.post("/api/operator/radar/proposals").status_code == 405
+
+
 def test_cloudflare_verified_identity_is_used_for_operator_audit() -> None:
     run, _ = _candidate_run()
     headers = {"X-Editorial-Verified-Actor": "verified@trigenys.com"}

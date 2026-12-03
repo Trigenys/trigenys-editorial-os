@@ -412,11 +412,10 @@ class CreativeAgent:
                 raise AssetPolicyError(
                     "External assets marked CLEAR require license metadata."
                 )
-        elif result.origin is AssetOrigin.PROVIDED:
-            if not result.provenance:
-                raise AssetPolicyError(
-                    "Provided assets require provenance metadata."
-                )
+        elif result.origin is AssetOrigin.PROVIDED and not result.provenance:
+            raise AssetPolicyError(
+                "Provided assets require provenance metadata."
+            )
 
         ratio = result.aspect_ratio or spec.aspect_ratio
         if ratio not in set(rules.allowed_aspect_ratios):

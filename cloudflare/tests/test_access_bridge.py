@@ -251,6 +251,61 @@ class OperatorAccessBridgeTests(unittest.TestCase):
                 )
                 self.assertEqual(result["status"], 401)
 
+    def test_radar_identity_can_read_only_its_scoped_proposal_queue(self):
+        self.entrypoint.env.EDITORIAL_OS_RADAR_ACCESS_CLIENT_ID = "studio.access"
+        self.entrypoint.env.EDITORIAL_OS_RADAR_VERTICAL = "trigenys-insight"
+        headers = {
+            "Cf-Access-Jwt-Assertion": access_assertion(
+                {"common_name": "studio.access", "sub": ""}
+            )
+        }
+        allowed = asyncio.run(
+            self.entrypoint.fetch(
+                PythonSDKRequest(
+                    "/api/operator/radar/proposals?vertical=trigenys-insight",
+                    headers,
+                )
+            )
+        )
+        self.assertIsInstance(allowed, NativeJSRequest)
+        self.assertEqual(
+            allowed.headers.get("X-Editorial-Verified-Actor"),
+            "access-service-token:studio.access",
+        )
+        for path, method in (
+            ("/api/operator/runs", "GET"),
+            ("/api/operator/runs/123/gate", "POST"),
+            ("/api/operator/runs/123/recover", "POST"),
+            ("/api/pilot/runs", "POST"),
+            ("/api/operator/radar/proposals?vertical=other", "GET"),
+            (
+                "/api/operator/radar/proposals?vertical=trigenys-insight&vertical=other",
+                "GET",
+            ),
+            ("/api/operator/radar/proposals?vertical=trigenys-insight", "POST"),
+        ):
+            with self.subTest(path=path, method=method):
+                denied = asyncio.run(
+                    self.entrypoint.fetch(
+                        PythonSDKRequest(path, headers, method=method)
+                    )
+                )
+                self.assertEqual(denied["status"], 403)
+
+    def test_other_access_identity_cannot_use_dedicated_radar_endpoint(self):
+        self.entrypoint.env.EDITORIAL_OS_RADAR_ACCESS_CLIENT_ID = "studio.access"
+        self.entrypoint.env.EDITORIAL_OS_RADAR_VERTICAL = "trigenys-insight"
+        request = PythonSDKRequest(
+            "/api/operator/radar/proposals?vertical=trigenys-insight",
+            {
+                "Cf-Access-Jwt-Assertion": access_assertion(
+                    {"common_name": "existing-insight.access"}
+                )
+            },
+        )
+        result = asyncio.run(self.entrypoint.fetch(request))
+        self.assertEqual(result["status"], 403)
+
     def test_missing_server_secret_fails_closed(self):
         self.entrypoint.env.EDITORIAL_OS_OPERATOR_TOKEN = None
         result = asyncio.run(

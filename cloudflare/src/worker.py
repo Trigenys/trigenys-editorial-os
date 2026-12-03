@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import asgi
 from editorial_os_api.config import Settings
@@ -111,7 +111,42 @@ class Default(WorkerEntrypoint):
         # protected by Cloudflare Access at the edge. Authenticated operator
         # requests carry the Cloudflare-signed assertion; the legacy FastAPI
         # bearer token is injected *only in the Worker*, never sent to a browser.
-        path = urlparse(str(request.url)).path
+        parsed_url = urlparse(str(request.url))
+        path = parsed_url.path
+
+        # A dedicated radar service identity is confined to one GET endpoint
+        # and one configured vertical. Check this before any app route, not
+        # just the operator console: pilot mutations must be unreachable too.
+        radar_client_id = _text(
+            getattr(self.env, "EDITORIAL_OS_RADAR_ACCESS_CLIENT_ID", None)
+        )
+        radar_vertical = _text(
+            getattr(self.env, "EDITORIAL_OS_RADAR_VERTICAL", None)
+        )
+        assertion = _text(request.headers.get("Cf-Access-Jwt-Assertion"))
+        claims = _assertion_claims(assertion) if assertion else {}
+        radar_identity = (
+            radar_client_id is not None
+            and _text(claims.get("common_name")) == radar_client_id
+            and _text(claims.get("email")) is None
+        )
+        if radar_identity:
+            if (
+                not radar_vertical
+                or path != "/api/operator/radar/proposals"
+                or request.method != "GET"
+                or parse_qs(parsed_url.query).get("vertical") != [radar_vertical]
+            ):
+                return Response.json(
+                    {"detail": "Radar service access is read-only and scoped."},
+                    status=403,
+                )
+        elif path == "/api/operator/radar/proposals":
+            return Response.json(
+                {"detail": "Dedicated radar service access is required."},
+                status=403 if assertion else 401,
+            )
+
         if path.startswith("/api/operator/"):
             assertion = _text(request.headers.get("Cf-Access-Jwt-Assertion"))
             if assertion is None:
