@@ -12,6 +12,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     status,
 )
 
@@ -111,24 +112,39 @@ def list_runs(
 @router.get("/radar/proposals", response_model=list[OperatorRunSummary])
 def radar_proposals(
     request: Request,
+    response: Response,
     vertical: Annotated[str, Query(min_length=1, max_length=120)],
     updated_after: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    before_updated_at: datetime | None = None,
+    before_id: UUID | None = None,
 ) -> list[OperatorRunSummary]:
-    # The Cloudflare transport separately confines the dedicated service
-    # identity to this GET route and its configured vertical.
-    return [
-        run
-        for run in _service(request).list_runs(
-            vertical=vertical,
-            status=WorkflowStatus.CANDIDATE,
-            topic_decision="PROPOSE",
-            updated_after=updated_after,
-            limit=limit,
-            include_source_urls=True,
-        )
-        if run.topic_decision == "PROPOSE" and run.pending_gate == "A"
-    ]
+    # Preserve the array contract; signal continuation explicitly.
+    # The caller uses the last row's (updated_at, id) as its next seek position.
+    if (before_updated_at is None) != (before_id is None):
+        raise HTTPException(status_code=422, detail="Both seek fields are required.")
+    if any(value is not None and value.utcoffset() is None
+           for value in (updated_after, before_updated_at)):
+        raise HTTPException(status_code=422, detail="Timezone-aware timestamps required.")
+    before = (
+        (before_updated_at, before_id)
+        if before_updated_at is not None and before_id is not None else None
+    )
+    rows = _service(request).list_runs(
+        vertical=vertical,
+        status=WorkflowStatus.CANDIDATE,
+        topic_decision="PROPOSE",
+        updated_after=updated_after,
+        limit=limit + 1,
+        include_source_urls=True,
+        pending_topic_gate=True,
+        before=before,
+    )
+    if any(row.topic_decision != "PROPOSE" or row.pending_gate != "A" for row in rows):
+        raise HTTPException(status_code=503, detail="Radar inventory policy mismatch.")
+    response.headers["X-Radar-Has-More"] = "true" if len(rows) > limit else "false"
+    response.headers["Cache-Control"] = "private, no-store"
+    return rows[:limit]
 
 
 @router.get("/runs/{workflow_run_id}", response_model=OperatorRunDetail)
