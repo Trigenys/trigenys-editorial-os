@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from editorial_os_api.domain.enums import (
@@ -85,6 +85,8 @@ class OperatorConsoleService:
         updated_before: datetime | None = None,
         limit: int = 50,
         include_source_urls: bool = False,
+        pending_topic_gate: bool = False,
+        before: tuple[datetime, UUID] | None = None,
     ) -> list[OperatorRunSummary]:
         with self.session_factory() as session:
             # Select and filter the same current topic in one SQL statement.
@@ -125,6 +127,20 @@ class OperatorConsoleService:
                 statement = statement.where(
                     TopicCandidate.decision == topic_decision.upper()
                 )
+
+            if pending_topic_gate:
+                if not vertical or status is not WorkflowStatus.CANDIDATE:
+                    raise ValueError("Topic gate filtering requires a candidate vertical.")
+                risks = self.workflow_engine.topic_gate_risks(vertical)
+                statement = statement.where(WorkflowRun.risk_class.in_(
+                    sorted(risk.value for risk in risks)
+                ))
+            if before is not None:
+                timestamp, run_id = before
+                statement = statement.where(or_(
+                    WorkflowRun.updated_at < timestamp,
+                    and_(WorkflowRun.updated_at == timestamp, WorkflowRun.id < run_id),
+                ))
 
             rows = list(session.execute(statement.limit(limit)).tuples())
             if not rows:
