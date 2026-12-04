@@ -371,6 +371,15 @@ class PostgresWorkflowEngine:
             f"Outcome {outcome.value} is not legal for Gate {gate.value}."
         )
 
+    def topic_gate_risks(self, vertical_key: str) -> frozenset[RiskClass]:
+        """Finite risk domain for SQL filtering under the same gate policy."""
+        return frozenset(
+            risk for risk in RiskClass
+            if self._policy.is_required(
+                GateKind.TOPIC, vertical_key=vertical_key, risk_class=risk
+            )
+        )
+
     def _gate_required(self, run: WorkflowRun, gate: GateKind) -> bool:
         return self._policy.is_required(
             gate,

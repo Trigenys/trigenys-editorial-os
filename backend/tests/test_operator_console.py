@@ -12,7 +12,11 @@ from sqlalchemy import select
 
 from editorial_os_api import db as database
 from editorial_os_api.config import Settings
+from editorial_os_api.domain.enums import GateKind, RiskClass, WorkflowStatus
 from editorial_os_api.main import app, create_app
+from editorial_os_api.operator_console.service import OperatorConsoleService
+from editorial_os_api.orchestration.engine import PostgresWorkflowEngine
+from editorial_os_api.orchestration.policy import GatePolicy
 from editorial_os_api.persistence.models import (
     GateDecision,
     ModelUsageRecord,
@@ -180,6 +184,70 @@ def test_radar_filters_superseded_proposals_before_limit() -> None:
     )
     assert queue.status_code == 200
     assert [row["id"] for row in queue.json()] == [str(superseded.id)]
+
+
+def test_radar_seek_pagination_with_equal_timestamps() -> None:
+    vertical = f"radar-{uuid4().hex}"
+    runs = [_candidate_run(vertical)[0] for _ in range(3)]
+    with get_session_factory().begin() as session:
+        now = datetime.now(UTC)
+        for run in runs:
+            row = session.get(WorkflowRun, run.id)
+            assert row is not None
+            row.updated_at = now
+    expected = sorted((str(run.id) for run in runs), reverse=True)
+    params: dict[str, str | int] = {"vertical": vertical, "limit": 1}
+    found: list[str] = []
+    for index in range(3):
+        response = client.get("/api/operator/radar/proposals", params=params)
+        assert response.status_code == 200
+        rows = response.json()
+        assert len(rows) == 1
+        found.append(rows[0]["id"])
+        assert response.headers["X-Radar-Has-More"] == ("true" if index < 2 else "false")
+        params = {
+            "vertical": vertical, "limit": 1,
+            "before_updated_at": rows[0]["updated_at"], "before_id": rows[0]["id"],
+        }
+    assert found == expected
+    assert client.get(
+        "/api/operator/radar/proposals",
+        params={"vertical": vertical, "before_id": expected[0]},
+    ).status_code == 422
+    assert client.get(
+        "/api/operator/radar/proposals",
+        params={"vertical": vertical, "updated_after": "2026-01-01T00:00:00"},
+    ).status_code == 422
+
+
+def test_gate_policy_filters_before_limit() -> None:
+    vertical = f"radar-{uuid4().hex}"
+    allowed, _ = _candidate_run(vertical)
+    excluded, _ = _candidate_run(vertical)
+    with get_session_factory().begin() as session:
+        now = datetime.now(UTC)
+        older = session.get(WorkflowRun, allowed.id)
+        newer = session.get(WorkflowRun, excluded.id)
+        assert older is not None and newer is not None
+        older.risk_class = "R2"
+        older.updated_at = now - timedelta(minutes=5)
+        newer.risk_class = "R1"
+        newer.updated_at = now
+    factory = get_session_factory()
+    policy = GatePolicy(
+        mvp_lock=False,
+        required_by_default=frozenset(),
+        risk_required={RiskClass.R2: frozenset({GateKind.TOPIC})},
+    )
+    service = OperatorConsoleService(
+        factory, workflow_engine=PostgresWorkflowEngine(factory, policy=policy)
+    )
+    rows = service.list_runs(
+        vertical=vertical, status=WorkflowStatus.CANDIDATE,
+        topic_decision="PROPOSE", pending_topic_gate=True, limit=1,
+    )
+    assert [row.id for row in rows] == [allowed.id]
+    assert rows[0].pending_gate == "A"
 
 
 def test_cloudflare_verified_identity_is_used_for_operator_audit() -> None:
