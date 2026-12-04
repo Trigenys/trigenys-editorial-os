@@ -130,7 +130,9 @@ def radar_proposals(
     if proposal_id is not None and (
         updated_after is not None or before_updated_at is not None or before_id is not None
     ):
-        raise HTTPException(status_code=422, detail="Exact proposal reads cannot use time or seek filters.")
+        raise HTTPException(
+            status_code=422, detail="Exact proposal reads cannot use time or seek filters."
+        )
     before = (
         (before_updated_at, before_id)
         if before_updated_at is not None and before_id is not None else None
