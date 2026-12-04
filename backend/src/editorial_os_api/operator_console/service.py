@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from editorial_os_api.domain.enums import (
     AuditActorKind,
@@ -87,7 +87,26 @@ class OperatorConsoleService:
         include_source_urls: bool = False,
     ) -> list[OperatorRunSummary]:
         with self.session_factory() as session:
-            statement = select(WorkflowRun).order_by(WorkflowRun.updated_at.desc())
+            # Select and filter the same current topic in one SQL statement.
+            # Historical PROPOSE decisions must not consume the bounded queue.
+            current_topic = aliased(TopicCandidate)
+            latest_topic_id = (
+                select(current_topic.id)
+                .where(current_topic.workflow_run_id == WorkflowRun.id)
+                .order_by(
+                    current_topic.version.desc(),
+                    current_topic.updated_at.desc(),
+                    current_topic.id.desc(),
+                )
+                .limit(1)
+                .correlate(WorkflowRun)
+                .scalar_subquery()
+            )
+            statement = (
+                select(WorkflowRun, TopicCandidate)
+                .outerjoin(TopicCandidate, TopicCandidate.id == latest_topic_id)
+                .order_by(WorkflowRun.updated_at.desc(), WorkflowRun.id.desc())
+            )
             if vertical:
                 statement = statement.where(WorkflowRun.vertical_key == vertical)
             if status is not None:
@@ -104,33 +123,17 @@ class OperatorConsoleService:
                 )
             if topic_decision:
                 statement = statement.where(
-                    WorkflowRun.id.in_(
-                        select(TopicCandidate.workflow_run_id).where(
-                            TopicCandidate.decision == topic_decision.upper()
-                        )
-                    )
+                    TopicCandidate.decision == topic_decision.upper()
                 )
 
-            runs = list(session.scalars(statement.limit(limit)))
-            if not runs:
+            rows = list(session.execute(statement.limit(limit)).tuples())
+            if not rows:
                 return []
 
-            run_ids = [run.id for run in runs]
-            topics = list(
-                session.scalars(
-                    select(TopicCandidate)
-                    .where(TopicCandidate.workflow_run_id.in_(run_ids))
-                    .order_by(
-                        TopicCandidate.workflow_run_id,
-                        TopicCandidate.version.desc(),
-                        TopicCandidate.updated_at.desc(),
-                    )
-                )
-            )
-
-            latest_topics: dict[UUID, TopicCandidate] = {}
-            for topic in topics:
-                latest_topics.setdefault(topic.workflow_run_id, topic)
+            runs = [run for run, _ in rows]
+            latest_topics = {
+                run.id: topic for run, topic in rows if topic is not None
+            }
 
             topic_source_names = self._topic_source_name_map(
                 session,
@@ -552,7 +555,11 @@ class OperatorConsoleService:
         return session.scalar(
             select(TopicCandidate)
             .where(TopicCandidate.workflow_run_id == workflow_run_id)
-            .order_by(TopicCandidate.version.desc(), TopicCandidate.updated_at.desc())
+            .order_by(
+                TopicCandidate.version.desc(),
+                TopicCandidate.updated_at.desc(),
+                TopicCandidate.id.desc(),
+            )
             .limit(1)
         )
 
