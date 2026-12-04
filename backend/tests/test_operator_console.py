@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
@@ -28,11 +29,16 @@ def _upgrade_schema() -> None:
     command.upgrade(Config(str(BACKEND_DIR / "alembic.ini")), "head")
 
 
-def _run(*, status: str, resume_status: str | None = None) -> WorkflowRun:
+def _run(
+    *,
+    status: str,
+    resume_status: str | None = None,
+    vertical: str = "operator-fixture",
+) -> WorkflowRun:
     _upgrade_schema()
     with get_session_factory().begin() as session:
         run = WorkflowRun(
-            vertical_key="operator-fixture",
+            vertical_key=vertical,
             vertical_version="1",
             status=status,
             risk_class="R1",
@@ -48,8 +54,8 @@ def _run(*, status: str, resume_status: str | None = None) -> WorkflowRun:
         return run
 
 
-def _candidate_run() -> tuple[WorkflowRun, TopicCandidate]:
-    run = _run(status="CANDIDATE")
+def _candidate_run(vertical: str = "operator-fixture") -> tuple[WorkflowRun, TopicCandidate]:
+    run = _run(status="CANDIDATE", vertical=vertical)
     with get_session_factory().begin() as session:
         topic = TopicCandidate(
             workflow_run_id=run.id,
@@ -135,6 +141,45 @@ def test_radar_queue_is_read_only_and_vertical_scoped() -> None:
     assert "must-never-reach-browser" not in response.text
     assert client.get("/api/operator/radar/proposals").status_code == 422
     assert client.post("/api/operator/radar/proposals").status_code == 405
+
+
+def test_radar_filters_superseded_proposals_before_limit() -> None:
+    vertical = f"radar-{uuid4().hex}"
+    current, _ = _candidate_run(vertical)
+    superseded, _ = _candidate_run(vertical)
+    with get_session_factory().begin() as session:
+        now = datetime.now(UTC)
+        old = session.get(WorkflowRun, current.id)
+        newer = session.get(WorkflowRun, superseded.id)
+        assert old is not None and newer is not None
+        old.updated_at = now - timedelta(minutes=5)
+        newer.updated_at = now
+        session.add(
+            TopicCandidate(
+                workflow_run_id=superseded.id,
+                version=2,
+                cluster_key=f"superseding-{uuid4().hex}",
+                title="Superseded candidate",
+                proposed_angle="No longer eligible",
+                proposed_format="article",
+                urgency="NORMAL",
+                decision="HOLD",
+                risk_class="R1",
+                confidence_class="C3",
+            )
+        )
+    response = client.get(
+        "/api/operator/radar/proposals",
+        params={"vertical": vertical, "limit": 1},
+    )
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()] == [str(current.id)]
+    queue = client.get(
+        "/api/operator/runs",
+        params={"vertical": vertical, "topic_decision": "HOLD", "limit": 1},
+    )
+    assert queue.status_code == 200
+    assert [row["id"] for row in queue.json()] == [str(superseded.id)]
 
 
 def test_cloudflare_verified_identity_is_used_for_operator_audit() -> None:
