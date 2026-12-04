@@ -118,6 +118,7 @@ def radar_proposals(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     before_updated_at: datetime | None = None,
     before_id: UUID | None = None,
+    proposal_id: UUID | None = None,
 ) -> list[OperatorRunSummary]:
     # Preserve the array contract; signal continuation explicitly.
     # The caller uses the last row's (updated_at, id) as its next seek position.
@@ -126,6 +127,12 @@ def radar_proposals(
     if any(value is not None and value.utcoffset() is None
            for value in (updated_after, before_updated_at)):
         raise HTTPException(status_code=422, detail="Timezone-aware timestamps required.")
+    if proposal_id is not None and (
+        updated_after is not None or before_updated_at is not None or before_id is not None
+    ):
+        raise HTTPException(
+            status_code=422, detail="Exact proposal reads cannot use time or seek filters."
+        )
     before = (
         (before_updated_at, before_id)
         if before_updated_at is not None and before_id is not None else None
@@ -139,11 +146,14 @@ def radar_proposals(
         include_source_urls=True,
         pending_topic_gate=True,
         before=before,
+        proposal_id=proposal_id,
     )
     if any(row.topic_decision != "PROPOSE" or row.pending_gate != "A" for row in rows):
         raise HTTPException(status_code=503, detail="Radar inventory policy mismatch.")
     response.headers["X-Radar-Has-More"] = "true" if len(rows) > limit else "false"
     response.headers["Cache-Control"] = "private, no-store"
+    if proposal_id is not None:
+        response.headers["X-Radar-Exact-Read"] = "eligible" if rows else "not-confirmed"
     return rows[:limit]
 
 

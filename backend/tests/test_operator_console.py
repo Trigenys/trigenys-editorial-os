@@ -220,6 +220,38 @@ def test_radar_seek_pagination_with_equal_timestamps() -> None:
     ).status_code == 422
 
 
+def test_exact_radar_read_preserves_scope_and_reports_nonconfirmation() -> None:
+    vertical = f"radar-{uuid4().hex}"
+    run, _ = _candidate_run(vertical)
+    other, _ = _candidate_run(f"radar-{uuid4().hex}")
+    params = {"vertical": vertical, "proposal_id": str(run.id)}
+    response = client.get("/api/operator/radar/proposals", params=params)
+    assert response.status_code == 200
+    assert response.headers["X-Radar-Exact-Read"] == "eligible"
+    assert response.headers["X-Radar-Has-More"] == "false"
+    assert [row["id"] for row in response.json()] == [str(run.id)]
+    for proposal_id in (str(other.id), str(uuid4())):
+        response = client.get(
+            "/api/operator/radar/proposals",
+            params={"vertical": vertical, "proposal_id": proposal_id},
+        )
+        assert response.status_code == 200
+        assert response.headers["X-Radar-Exact-Read"] == "not-confirmed"
+        assert response.json() == []
+    with get_session_factory().begin() as session:
+        row = session.get(WorkflowRun, run.id)
+        assert row is not None
+        row.status = "REJECTED"
+    response = client.get("/api/operator/radar/proposals", params=params)
+    assert response.status_code == 200
+    assert response.headers["X-Radar-Exact-Read"] == "not-confirmed"
+    assert response.json() == []
+    assert client.get(
+        "/api/operator/radar/proposals",
+        params={**params, "updated_after": "2026-01-01T00:00:00Z"},
+    ).status_code == 422
+
+
 def test_gate_policy_filters_before_limit() -> None:
     vertical = f"radar-{uuid4().hex}"
     allowed, _ = _candidate_run(vertical)

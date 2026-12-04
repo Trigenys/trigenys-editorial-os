@@ -87,6 +87,7 @@ class OperatorConsoleService:
         include_source_urls: bool = False,
         pending_topic_gate: bool = False,
         before: tuple[datetime, UUID] | None = None,
+        proposal_id: UUID | None = None,
     ) -> list[OperatorRunSummary]:
         with self.session_factory() as session:
             # Select and filter the same current topic in one SQL statement.
@@ -111,6 +112,10 @@ class OperatorConsoleService:
             )
             if vertical:
                 statement = statement.where(WorkflowRun.vertical_key == vertical)
+            if proposal_id is not None:
+                if not vertical or not pending_topic_gate or topic_decision != "PROPOSE":
+                    raise ValueError("Exact proposal read requires the scoped Radar filter.")
+                statement = statement.where(WorkflowRun.id == proposal_id)
             if status is not None:
                 statement = statement.where(WorkflowRun.status == status.value)
             if risk:
