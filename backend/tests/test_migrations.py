@@ -34,3 +34,13 @@ def test_migration_round_trip() -> None:
 
     command.upgrade(config, "head")
     assert _current_revision() == head
+
+
+def test_vertical_packs_table_and_active_unique_index_exist() -> None:
+    from sqlalchemy import inspect
+
+    command.upgrade(_alembic_config(), "head")
+    inspector = inspect(create_engine(get_settings().database_url))
+    assert "vertical_packs" in inspector.get_table_names()
+    index_names = {index["name"] for index in inspector.get_indexes("vertical_packs")}
+    assert "uq_vertical_packs_active_key" in index_names

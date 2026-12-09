@@ -212,3 +212,11 @@ def get_builtin_vertical_pack(key: str, version: str) -> VerticalPack:
     except KeyError as exc:
         raise KeyError(f"Unknown built-in vertical pack {key!r} version {version!r}.") from exc
     return factory()
+
+
+def builtin_versions() -> list[tuple[str, str]]:
+    return sorted(_BUILTINS)
+
+
+def builtin_keys() -> frozenset[str]:
+    return frozenset(key for key, _ in _BUILTINS)

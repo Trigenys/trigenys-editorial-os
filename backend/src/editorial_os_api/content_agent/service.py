@@ -729,7 +729,9 @@ class ContentAgent:
         payload = {
             "research_brief_id": str(research.id),
             "research_brief_version": research.version,
-            "vertical_pack": vertical_pack.model_dump(mode="json"),
+            # Distribution targets do not influence generation; excluding them keeps
+            # fingerprints of drafts created before the field existed stable.
+            "vertical_pack": vertical_pack.model_dump(mode="json", exclude={"distribution"}),
             "locale": locale,
             "content_format": content_format,
             "adapter": adapter_name,

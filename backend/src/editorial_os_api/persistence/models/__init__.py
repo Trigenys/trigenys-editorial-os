@@ -27,6 +27,7 @@ from editorial_os_api.persistence.models.governance import (
 )
 from editorial_os_api.persistence.models.model_usage import ModelUsageRecord
 from editorial_os_api.persistence.models.source import Source, SourceFetch, SourceItem
+from editorial_os_api.persistence.models.vertical_pack import VerticalPackRecord
 from editorial_os_api.persistence.models.workflow import (
     EditorialBrief,
     TopicCandidate,
@@ -54,6 +55,7 @@ __all__ = [
     "SourceFetch",
     "SourceItem",
     "TopicCandidate",
+    "VerticalPackRecord",
     "WorkflowAction",
     "WorkflowRun",
     "brief_claim_links",
