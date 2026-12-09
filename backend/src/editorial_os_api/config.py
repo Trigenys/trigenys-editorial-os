@@ -1,3 +1,4 @@
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -43,6 +44,12 @@ class Settings(BaseSettings):
     n8n_bearer_token: str | None = None
     remotion_enabled: bool = False
     operator_api_token: str | None = None
+    model_gateway_mode: Literal["disabled", "fake", "litellm"] = "disabled"
+    model_default_route: str | None = None
+    # Name of the environment variable holding the provider key; never the key itself.
+    model_provider_key_env: str | None = None
+    model_budget_per_run_usd: Decimal | None = None
+    onboarding_site_fetch_max_bytes: int = 2_000_000
 
 
 @lru_cache
