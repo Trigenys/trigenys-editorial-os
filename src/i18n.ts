@@ -2,7 +2,10 @@
 export type Locale = "fr" | "en";
 export const DEFAULT_LOCALE: Locale = "fr";
 export const LOCALE_STORAGE_KEY = "trigenys-editorial-os.locale";
+import { onboardingFrench } from "./onboarding/i18n";
+
 export const french = {
+  ...onboardingFrench,
   "Operator console": "Console opérateur",
   "Editorial queues": "Files éditoriales",
   "Needs review": "À valider",
