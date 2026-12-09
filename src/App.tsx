@@ -1,4 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readJson } from "./api";
+import { OnboardingWizard } from "./onboarding/OnboardingWizard";
 import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY, formatLocalDate, translate, translateStatus, type Locale, type TranslationKey } from "./i18n";
 
 type WorkflowStatus =
@@ -219,30 +221,6 @@ function statusTone(status: string) {
   return "neutral";
 }
 
-async function readJson<T>(response: Response, locale: Locale = DEFAULT_LOCALE): Promise<T> {
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) {
-    throw new Error(
-      response.ok
-        ? translate(locale, "The server returned an unexpected response.")
-        : `${translate(locale, "Request failed with HTTP")} ${response.status}.`,
-    );
-  }
-
-  const payload = (await response.json()) as T | { detail?: string };
-  if (!response.ok) {
-    const detail =
-      typeof payload === "object" &&
-      payload !== null &&
-      "detail" in payload &&
-      typeof payload.detail === "string"
-        ? payload.detail
-        : `${translate(locale, "Request failed with HTTP")} ${response.status}`;
-    throw new Error(detail);
-  }
-  return payload as T;
-}
-
 function App() {
   const [locale, setLocale] = useState<Locale>(() => {
     try {
@@ -265,6 +243,7 @@ function App() {
   const [reason, setReason] = useState("");
   const [search, setSearch] = useState("");
   const [queueView, setQueueView] = useState<QueueView>("awaiting");
+  const [mode, setMode] = useState<"queues" | "onboarding">("queues");
   const [reviewConfirmed, setReviewConfirmed] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -474,6 +453,7 @@ function App() {
   }
 
   function chooseQueue(view: QueueView) {
+    setMode("queues");
     setQueueView(view);
     setPendingAction(null);
   }
@@ -517,6 +497,10 @@ function App() {
             </button>
           ))}
         </nav>
+        <button type="button" className={`onboarding-nav ${mode === "onboarding" ? "active" : ""}`}
+          aria-pressed={mode === "onboarding"} onClick={() => setMode("onboarding")}>
+          <span aria-hidden="true">+</span> {t("New vertical…")}
+        </button>
 
         <div className="operator-identity">
           <div className="operator-auth-note">
@@ -563,6 +547,16 @@ function App() {
           </div>
         </header>
 
+        {mode === "onboarding" ? (
+          <OnboardingWizard locale={locale} actorId={operatorId}
+            onCancel={() => setMode("queues")}
+            onFinished={(vertical) => {
+              setFilters({ ...initialFilters, vertical });
+              setQueueView("all");
+              setMode("queues");
+              void loadRuns({ ...initialFilters, vertical });
+            }} />
+        ) : (<>
         <section className="summary-grid" aria-label={t("Queue summary")}>
           {([
             ["awaiting", t("Needs your review"), queueCounts.waiting, t("Decisions pending"), "attention"],
@@ -938,6 +932,7 @@ function App() {
             )}
           </section>
         </div>
+        </>)}
       </main>
     </div>
   );
