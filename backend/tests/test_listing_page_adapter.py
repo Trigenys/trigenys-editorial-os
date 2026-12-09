@@ -7,6 +7,10 @@ from editorial_os_api.scout.adapters.listing import ListingPageAdapter
 from editorial_os_api.scout.contracts import FetchPolicy, SourceSnapshot
 
 
+def _public_resolver(host: str, port: int, **_: object) -> list[tuple[object, ...]]:
+    return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+
 def _source() -> SourceSnapshot:
     return SourceSnapshot(
         id=uuid4(),
@@ -45,6 +49,7 @@ def test_listing_adapter_keeps_article_like_links_and_deduplicates() -> None:
     """
 
     adapter = ListingPageAdapter(
+        resolver=_public_resolver,
         client=httpx.Client(
             transport=httpx.MockTransport(
                 lambda request: httpx.Response(

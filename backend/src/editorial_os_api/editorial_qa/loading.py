@@ -339,7 +339,7 @@ def _fingerprint(
             item.model_dump(mode="json")
             for item in sorted(evidence.values(), key=lambda value: str(value.id))
         ],
-        "vertical_pack": vertical_pack.model_dump(mode="json"),
+        "vertical_pack": vertical_pack.fingerprint_payload(),
         "policy": policy.model_dump(mode="json"),
         "adapter_name": adapter_name,
     }

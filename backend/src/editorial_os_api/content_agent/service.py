@@ -729,7 +729,7 @@ class ContentAgent:
         payload = {
             "research_brief_id": str(research.id),
             "research_brief_version": research.version,
-            "vertical_pack": vertical_pack.model_dump(mode="json"),
+            "vertical_pack": vertical_pack.fingerprint_payload(),
             "locale": locale,
             "content_format": content_format,
             "adapter": adapter_name,

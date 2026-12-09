@@ -212,3 +212,32 @@ Shared cloud accounts do not imply shared workload identities. Reuse the deploym
 
 **RAIDER impact**  
 Strengthens Agnostic, Durable and Engineering-grade infrastructure boundaries: portable architecture, isolated credentials, and fail-closed trust.
+
+### 2026-12-09 — Adding a field to a hashed contract silently changed fingerprints in three services
+
+**Category**  
+Data contracts / idempotency
+
+**Context**  
+Vertical onboarding added an optional `distribution` block to `VerticalPack`. Content, creative and editorial QA services each derive an idempotency fingerprint from the serialized pack.
+
+**Symptom / near miss**  
+Review found that only the content agent excluded the new field. Creative resumption and QA loading would have computed new fingerprints for existing drafts after deployment: failed resumption and duplicate QA records.
+
+**Impact**  
+Caught before merge; no data affected.
+
+**Root cause**  
+Each service serialized the pack itself (`model_dump` plus its own exclusions). The fingerprint contract had no single owner, so a new field changed it everywhere except where someone remembered.
+
+**Resolution**  
+`VerticalPack.fingerprint_payload()` is now the only source of the fingerprinted shape; all three services call it.
+
+**Prevention**  
+`test_vertical_pack_fingerprint.py` pins a fingerprint computed from a snapshot without `distribution` and checks every consumer uses the shared payload.
+
+**Generalized lesson**  
+A hash used for idempotency is a contract. Give it one owner and a pinned test before adding fields to the hashed model.
+
+**RAIDER impact**  
+Idempotent and Durable: retries and existing records keep converging after a schema extension.

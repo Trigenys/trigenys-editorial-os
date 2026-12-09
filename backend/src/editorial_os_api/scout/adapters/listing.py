@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import socket
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from editorial_os_api.domain.enums import SourceFailureKind
+from editorial_os_api.net.safe_fetch import Resolver
+from editorial_os_api.scout.adapters.guarded import guarded_get
 from editorial_os_api.scout.contracts import RawFetchBatch, RawSourceItem, SourceSnapshot
 from editorial_os_api.scout.errors import SourceAdapterError
+
+_LISTING_TYPES = ("text/html", "application/xhtml+xml")
 
 
 class _LinkCollector(HTMLParser):
@@ -57,10 +62,12 @@ class ListingPageAdapter:
         self,
         client: httpx.Client | None = None,
         *,
+        resolver: Resolver = socket.getaddrinfo,
         max_items: int = 50,
         min_title_length: int = 24,
     ) -> None:
         self._client = client
+        self._resolver = resolver
         self._max_items = max_items
         self._min_title_length = min_title_length
 
@@ -81,62 +88,25 @@ class ListingPageAdapter:
                 retryable=False,
             )
 
-        owned_client = self._client is None
-        client = self._client or httpx.Client(
-            follow_redirects=True,
-            headers={"User-Agent": source.fetch_policy.user_agent},
+        page = guarded_get(
+            source,
+            source.base_url,
+            label="Listing",
+            allowed_content_types=_LISTING_TYPES,
+            accept="text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            client=self._client,
+            resolver=self._resolver,
         )
-        try:
-            try:
-                response = client.get(
-                    source.base_url,
-                    timeout=source.fetch_policy.timeout_seconds,
-                )
-            except httpx.TimeoutException as exc:
-                raise SourceAdapterError(
-                    f"Listing request timed out for {source.base_url}.",
-                    kind=SourceFailureKind.TIMEOUT,
-                    retryable=True,
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise SourceAdapterError(
-                    f"Listing request failed for {source.base_url}: {type(exc).__name__}.",
-                    kind=SourceFailureKind.HTTP_RETRYABLE,
-                    retryable=True,
-                ) from exc
-
-            if response.status_code == 429 or response.status_code >= 500:
-                raise SourceAdapterError(
-                    f"Listing returned retryable HTTP {response.status_code}.",
-                    kind=SourceFailureKind.HTTP_RETRYABLE,
-                    retryable=True,
-                    http_status=response.status_code,
-                )
-            if response.status_code >= 400:
-                raise SourceAdapterError(
-                    f"Listing returned terminal HTTP {response.status_code}.",
-                    kind=SourceFailureKind.HTTP_TERMINAL,
-                    retryable=False,
-                    http_status=response.status_code,
-                )
-
-            items = self.parse(
-                source,
-                final_url=str(response.url),
-                payload=response.text,
-            )
-            return RawFetchBatch(
-                adapter=self.name,
-                requested_url=str(response.url),
-                raw_payload=response.text,
-                http_status=response.status_code,
-                content_type=response.headers.get("content-type"),
-                items=items,
-                metadata={"entry_count": len(items)},
-            )
-        finally:
-            if owned_client:
-                client.close()
+        items = self.parse(source, final_url=page.final_url, payload=page.text)
+        return RawFetchBatch(
+            adapter=self.name,
+            requested_url=page.final_url,
+            raw_payload=page.text,
+            http_status=page.status,
+            content_type=page.raw_content_type or None,
+            items=items,
+            metadata={"entry_count": len(items)},
+        )
 
     def parse(
         self,

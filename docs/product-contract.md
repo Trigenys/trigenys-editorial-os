@@ -313,3 +313,10 @@ The product contract is demonstrated when a real pilot completes:
 `signal → topic proposal → Gate A → research/evidence → draft → assets → QA → Gate B → publish package → Gate C → CMS → distribution preview/event → measurement`
 
 and the run can be reconstructed from the audit record without reading model chain-of-thought or provider dashboards.
+
+## Vertical onboarding contract
+
+A new vertical is configured through the operator API (site analysis, draft, review, activate) and
+is never auto-activated: activation requires the content hash the operator reviewed. Declared
+distribution channels (`linkedin`, `facebook`, `instagram`, `x`) are preferences and bindings only;
+they do not bypass Gate C or the publish policy.

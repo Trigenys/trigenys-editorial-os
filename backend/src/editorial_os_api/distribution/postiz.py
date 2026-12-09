@@ -31,7 +31,39 @@ class PostizAdapter:
             raise ValueError("Postiz api_key is required.")
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout_seconds)
+
+    def close(self) -> None:
+        """Release the HTTP client when this adapter created it."""
+
+        if self._owns_client:
+            self._client.close()
+
+    def list_integrations(self) -> list[dict[str, object]]:
+        """Return connected channels as ``{id, channel, name, disabled}`` records."""
+
+        response = self._client.get(
+            f"{self.base_url}/integrations",
+            headers={"Authorization": self.api_key},
+        )
+        response.raise_for_status()
+        data = cast(object, response.json())
+        if not isinstance(data, list):
+            raise ValueError("Postiz integrations response is not a list.")
+        channels: list[dict[str, object]] = []
+        for item in data:
+            if not isinstance(item, dict) or "id" not in item:
+                continue
+            channels.append(
+                {
+                    "id": str(item["id"]),
+                    "channel": str(item.get("identifier") or item.get("type") or ""),
+                    "name": str(item.get("name") or ""),
+                    "disabled": bool(item.get("disabled", False)),
+                }
+            )
+        return channels
 
     def deliver(
         self,

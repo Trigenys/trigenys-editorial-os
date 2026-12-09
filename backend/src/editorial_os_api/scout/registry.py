@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -56,6 +57,75 @@ def apply_source_failure(
         policy.interval_seconds * (2 ** (source.consecutive_failures - 1)),
     )
     source.next_fetch_at = now + timedelta(seconds=backoff)
+
+
+def reconcile_owned_sources(
+    session: Session,
+    *,
+    registry_id: str,
+    vertical_key: str,
+    specs: Mapping[str, SourceRegistration],
+    disable_missing: bool = False,
+) -> dict[str, UUID]:
+    """Create or update the sources owned by ``registry_id`` for one vertical.
+
+    Ownership is ``config.registry_id`` plus ``config.source_key``; rows without that
+    marker are never touched. ``disable_missing`` disables (never deletes) owned rows
+    whose key is absent from ``specs``. Runs inside the caller's transaction.
+    """
+
+    existing = list(
+        session.scalars(select(Source).where(Source.vertical_keys.contains([vertical_key])))
+    )
+    owned = {
+        str(source.config.get("source_key")): source
+        for source in existing
+        if source.config.get("registry_id") == registry_id and source.config.get("source_key")
+    }
+
+    ids: dict[str, UUID] = {}
+    for key, registration in specs.items():
+        source = owned.get(key)
+        if source is None:
+            source = Source(
+                name=registration.name,
+                kind=registration.kind.value,
+                base_url=registration.base_url,
+                enabled=registration.enabled,
+                trust_tier=registration.trust_tier.value,
+                default_evidence_tier=registration.default_evidence_tier.value,
+                locale=registration.locale,
+                vertical_keys=list(registration.vertical_keys),
+                fetch_policy=registration.fetch_policy.model_dump(mode="json"),
+                retention_days=registration.retention_days,
+                redact_raw_content=registration.redact_raw_content,
+                config=dict(registration.config),
+                health_status=SourceHealthStatus.HEALTHY.value,
+                consecutive_failures=0,
+            )
+            session.add(source)
+            session.flush()
+        else:
+            source.name = registration.name
+            source.kind = registration.kind.value
+            source.base_url = registration.base_url
+            source.enabled = registration.enabled
+            source.trust_tier = registration.trust_tier.value
+            source.default_evidence_tier = registration.default_evidence_tier.value
+            source.locale = registration.locale
+            source.vertical_keys = list(registration.vertical_keys)
+            source.fetch_policy = registration.fetch_policy.model_dump(mode="json")
+            source.retention_days = registration.retention_days
+            source.redact_raw_content = registration.redact_raw_content
+            source.config = dict(registration.config)
+        ids[key] = source.id
+
+    if disable_missing:
+        for key, source in owned.items():
+            if key not in specs and source.enabled:
+                source.enabled = False
+
+    return ids
 
 
 class SourceRegistry:

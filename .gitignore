@@ -21,3 +21,5 @@ cloudflare/src/editorial_os_api/
 cloudflare/.wrangler-dist/
 cloudflare/.venv/
 cloudflare/uv.lock
+
+*.egg-info/

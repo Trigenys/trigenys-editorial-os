@@ -221,3 +221,21 @@ Because a node containing `interrupt()` re-executes from its beginning when resu
 - deployment target.
 
 Unresolved decisions require ADRs backed by integration evidence rather than preference alone.
+
+## Vertical onboarding (operator API)
+
+Operators can create vertical packs without a code change. Built-in packs stay in code and win
+on key lookup; operator packs live in `vertical_packs` (`DRAFT` -> `ACTIVE` -> `RETIRED`, one
+`ACTIVE` version per key, content immutable once activated, sha256 content hash).
+
+- `POST /api/operator/setup/site-analysis` fetches a public page through `net/safe_fetch`
+  (http/https on ports 80/443, no credentials, every resolved address must be globally routable,
+  redirects re-validated per hop, streamed size cap, validated IP pinned for the connection with
+  Host/SNI kept so a second DNS lookup cannot rebind) and returns a deterministic draft pack.
+- `PUT /api/operator/vertical-packs/{key}/versions/{version}` stores a draft (idempotent by hash).
+- `POST .../activate` takes the reviewed `expected_sha256`, reconciles the pack's feed sources
+  (owned via `registry_id`/`source_key`, same mechanism as the news registry) and retires the
+  previous active version, in one transaction, with audit events.
+- `GET /api/operator/setup/readiness` and `/setup/channels` report model and distribution
+  configuration by name and presence only; secrets are never returned.
+- Gates A/B/C stay locked by `GatePolicy.mvp_lock`; a pack cannot change them.

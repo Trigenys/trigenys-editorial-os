@@ -3,12 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from editorial_os_api.domain.enums import EvidenceTier, SourceKind
-from editorial_os_api.persistence.models import Source
 from editorial_os_api.scout.contracts import FetchPolicy, SourceRegistration
+from editorial_os_api.scout.registry import reconcile_owned_sources
 
 INSIGHT_VERTICAL_KEY = "trigenys-insight"
 NEWS_REGISTRY_ID = "insight-news-v1"
@@ -388,59 +387,11 @@ def seed_news_sources(
 ) -> dict[str, UUID]:
     """Create or reconcile the Trigenys Insight News Scout registry."""
 
-    ids: dict[str, UUID] = {}
     with session_factory.begin() as session:
-        existing = list(
-            session.scalars(
-                select(Source).where(
-                    Source.vertical_keys.contains([INSIGHT_VERTICAL_KEY])
-                )
-            )
+        return reconcile_owned_sources(
+            session,
+            registry_id=NEWS_REGISTRY_ID,
+            vertical_key=INSIGHT_VERTICAL_KEY,
+            specs={spec.key: spec.registration for spec in NEWS_SOURCES},
+            disable_missing=False,
         )
-        by_key = {
-            str(source.config.get("source_key")): source
-            for source in existing
-            if source.config.get("registry_id") == NEWS_REGISTRY_ID
-            and source.config.get("source_key")
-        }
-
-        for spec in NEWS_SOURCES:
-            registration = spec.registration
-            source = by_key.get(spec.key)
-            if source is None:
-                source = Source(
-                    name=registration.name,
-                    kind=registration.kind.value,
-                    base_url=registration.base_url,
-                    enabled=registration.enabled,
-                    trust_tier=registration.trust_tier.value,
-                    default_evidence_tier=registration.default_evidence_tier.value,
-                    locale=registration.locale,
-                    vertical_keys=list(registration.vertical_keys),
-                    fetch_policy=registration.fetch_policy.model_dump(mode="json"),
-                    retention_days=registration.retention_days,
-                    redact_raw_content=registration.redact_raw_content,
-                    config=dict(registration.config),
-                    health_status="HEALTHY",
-                    consecutive_failures=0,
-                )
-                session.add(source)
-                session.flush()
-            else:
-                source.name = registration.name
-                source.kind = registration.kind.value
-                source.base_url = registration.base_url
-                source.enabled = registration.enabled
-                source.trust_tier = registration.trust_tier.value
-                source.default_evidence_tier = (
-                    registration.default_evidence_tier.value
-                )
-                source.locale = registration.locale
-                source.vertical_keys = list(registration.vertical_keys)
-                source.fetch_policy = registration.fetch_policy.model_dump(mode="json")
-                source.retention_days = registration.retention_days
-                source.redact_raw_content = registration.redact_raw_content
-                source.config = dict(registration.config)
-            ids[spec.key] = source.id
-
-    return ids
