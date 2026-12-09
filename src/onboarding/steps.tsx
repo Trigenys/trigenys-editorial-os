@@ -239,7 +239,7 @@ export function ProfileStep({
         <div className="ob-profile">
           {state.warnings.length > 0 && (
             <ul className="ob-warnings" aria-label={t("Points to check")}>
-              {state.warnings.map((code) => <li key={code}>{WARNING_TEXT[code] ? t(WARNING_TEXT[code]) : code}</li>)}
+              {state.warnings.map((code) => <li key={code}>{WARNING_TEXT[code] ? t(WARNING_TEXT[code]) : t("A point needs your review.")}</li>)}
             </ul>
           )}
           <div className="ob-field">

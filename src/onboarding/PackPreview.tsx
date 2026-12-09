@@ -54,9 +54,9 @@ export function PackPreview({ locale, name, audience, tone, channels, locales, s
   return (
     <aside className="ob-preview" aria-label={t("Live preview")}>
       <div className="ob-facts" aria-label={t("What you have set up so far")}>
-        {channels.length > 0 && <span className="ob-fact" key={`c${channels.length}`}>{channels.length} {t("channels")}</span>}
+        {channels.length > 0 && <span className="ob-fact" key={`c${channels.length}`}>{channels.length} {t(channels.length > 1 ? "channels" : "channel")}</span>}
         {locales.length > 0 && <span className="ob-fact" key={`l${locales.join()}`}>{localeLabels}</span>}
-        {sourceCount > 0 && <span className="ob-fact" key={`s${sourceCount}`}>{sourceCount} {t("sources")}</span>}
+        {sourceCount > 0 && <span className="ob-fact" key={`s${sourceCount}`}>{sourceCount} {t(sourceCount > 1 ? "sources" : "source")}</span>}
       </div>
 
       <div className="ob-preview-card">
