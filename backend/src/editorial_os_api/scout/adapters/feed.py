@@ -1,4 +1,5 @@
 import calendar
+import socket
 from datetime import UTC, datetime
 from time import struct_time
 from typing import Any, cast
@@ -7,6 +8,8 @@ import feedparser  # type: ignore[import-untyped]
 import httpx
 
 from editorial_os_api.domain.enums import SourceFailureKind
+from editorial_os_api.net.safe_fetch import Resolver
+from editorial_os_api.scout.adapters.guarded import guarded_get
 from editorial_os_api.scout.contracts import RawFetchBatch, RawSourceItem, SourceSnapshot
 from editorial_os_api.scout.errors import SourceAdapterError
 
@@ -14,8 +17,14 @@ from editorial_os_api.scout.errors import SourceAdapterError
 class RssAtomAdapter:
     name = "rss-atom"
 
-    def __init__(self, client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        *,
+        resolver: Resolver = socket.getaddrinfo,
+    ) -> None:
         self._client = client
+        self._resolver = resolver
 
     def requested_url(self, source: SourceSnapshot) -> str:
         if not source.base_url:
@@ -36,52 +45,22 @@ class RssAtomAdapter:
         return self.fetch_url(source, source.base_url)
 
     def fetch_url(self, source: SourceSnapshot, url: str) -> RawFetchBatch:
-        owned_client = self._client is None
-        client = self._client or httpx.Client(
-            follow_redirects=True,
-            headers={"User-Agent": source.fetch_policy.user_agent},
+        page = guarded_get(
+            source,
+            url,
+            label="Feed",
+            allowed_content_types=None,
+            accept="application/rss+xml,application/atom+xml,application/xml;q=0.9,*/*;q=0.5",
+            client=self._client,
+            resolver=self._resolver,
         )
-        try:
-            try:
-                response = client.get(url, timeout=source.fetch_policy.timeout_seconds)
-            except httpx.TimeoutException as exc:
-                raise SourceAdapterError(
-                    f"Feed request timed out for {url}.",
-                    kind=SourceFailureKind.TIMEOUT,
-                    retryable=True,
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise SourceAdapterError(
-                    f"Feed request failed for {url}: {type(exc).__name__}.",
-                    kind=SourceFailureKind.HTTP_RETRYABLE,
-                    retryable=True,
-                ) from exc
-
-            if response.status_code == 429 or response.status_code >= 500:
-                raise SourceAdapterError(
-                    f"Feed returned retryable HTTP {response.status_code}.",
-                    kind=SourceFailureKind.HTTP_RETRYABLE,
-                    retryable=True,
-                    http_status=response.status_code,
-                )
-            if response.status_code >= 400:
-                raise SourceAdapterError(
-                    f"Feed returned terminal HTTP {response.status_code}.",
-                    kind=SourceFailureKind.HTTP_TERMINAL,
-                    retryable=False,
-                    http_status=response.status_code,
-                )
-
-            return self.parse(
-                source,
-                url=str(response.url),
-                payload=response.text,
-                http_status=response.status_code,
-                content_type=response.headers.get("content-type"),
-            )
-        finally:
-            if owned_client:
-                client.close()
+        return self.parse(
+            source,
+            url=page.final_url,
+            payload=page.text,
+            http_status=page.status,
+            content_type=page.raw_content_type or None,
+        )
 
     def parse(
         self,

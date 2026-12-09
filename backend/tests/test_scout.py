@@ -92,6 +92,10 @@ def _register(
     )
 
 
+def _public_resolver(host: str, port: int, **_: object) -> list[tuple[object, ...]]:
+    return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+
 def _feed_client(payload: str = RSS_FIXTURE) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -135,7 +139,7 @@ def test_same_feed_item_twice_produces_one_canonical_signal_and_two_fetches() ->
     source = _register()
     agent = ScoutAgent(get_session_factory())
     client = _feed_client()
-    adapter = RssAtomAdapter(client)
+    adapter = RssAtomAdapter(client, resolver=_public_resolver)
 
     first = agent.ingest(source.id, adapter, force=True)
     second = agent.ingest(source.id, adapter, force=True)
@@ -227,7 +231,7 @@ def test_redacted_source_keeps_fetch_hash_but_not_raw_payload() -> None:
     client = _feed_client()
     result = ScoutAgent(get_session_factory()).ingest(
         source.id,
-        RssAtomAdapter(client),
+        RssAtomAdapter(client, resolver=_public_resolver),
         force=True,
     )
 
@@ -316,7 +320,8 @@ def test_rsshub_adapter_builds_route_without_leaking_into_domain() -> None:
     seen_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen_urls.append(str(request.url))
+        host = request.headers["host"]
+        seen_urls.append(f"{request.url.scheme}://{host}{request.url.raw_path.decode()}")
         return httpx.Response(
             200,
             text=RSS_FIXTURE,
@@ -332,7 +337,7 @@ def test_rsshub_adapter_builds_route_without_leaking_into_domain() -> None:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     result = ScoutAgent(get_session_factory()).ingest(
         source.id,
-        RSSHubAdapter(client),
+        RSSHubAdapter(client, resolver=_public_resolver),
         force=True,
     )
 
