@@ -31,7 +31,14 @@ class PostizAdapter:
             raise ValueError("Postiz api_key is required.")
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout_seconds)
+
+    def close(self) -> None:
+        """Release the HTTP client when this adapter created it."""
+
+        if self._owns_client:
+            self._client.close()
 
     def list_integrations(self) -> list[dict[str, object]]:
         """Return connected channels as ``{id, channel, name, disabled}`` records."""

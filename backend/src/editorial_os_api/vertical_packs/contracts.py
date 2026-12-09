@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ChannelKind = Literal["linkedin", "facebook", "instagram", "x"]
+_FINGERPRINT_EXCLUDED_FIELDS = frozenset({"distribution"})
 
 
 class VerticalPackModel(BaseModel):
@@ -87,6 +88,16 @@ class VerticalPack(VerticalPackModel):
         if len(self.distribution.channels) != len(set(self.distribution.channels)):
             raise ValueError("distribution.channels must be unique.")
         return self
+
+    def fingerprint_payload(self) -> dict[str, Any]:
+        """Pack content that participates in generation/QA input fingerprints.
+
+        Distribution targets never influence generation or review; excluding them keeps
+        fingerprints of artefacts built from snapshots taken before the field existed
+        identical to the ones recomputed after the field was introduced.
+        """
+
+        return self.model_dump(mode="json", exclude=set(_FINGERPRINT_EXCLUDED_FIELDS))
 
     def supports(self, *, locale: str, content_format: str) -> bool:
         return locale in self.locales and content_format in self.formats

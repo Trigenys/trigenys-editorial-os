@@ -367,3 +367,53 @@ def test_setup_endpoints_require_auth_in_production() -> None:
         assert ok.status_code == 200
     finally:
         app.state.settings = original
+
+
+def test_whitespace_postiz_key_is_not_ready() -> None:
+    from editorial_os_api.vertical_onboarding.readiness import setup_readiness as _setup
+
+    blank = Settings(postiz_enabled=True, postiz_api_key="   ")
+    assert _setup(blank).distribution.status == "NOT_CONFIGURED"
+    assert _setup(blank).distribution.configured is False
+    assert _setup(Settings(postiz_enabled=True, postiz_api_key="k")).distribution.status == "READY"
+
+
+def test_default_adapter_factory_client_is_closed_after_readiness_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from editorial_os_api.vertical_onboarding import readiness as readiness_module
+
+    created: list[Any] = []
+
+    def failing(settings: Settings) -> Any:
+        adapter = readiness_module.default_adapter_factory(settings)
+        created.append(adapter)
+        monkeypatch.setattr(
+            adapter, "list_integrations", lambda: (_ for _ in ()).throw(ValueError("down"))
+        )
+        return adapter
+
+    result = distribution_readiness(
+        Settings(postiz_enabled=True, postiz_api_key="k"), adapter_factory=failing
+    )
+    assert result.status == "UNREACHABLE"
+    assert created[0]._client.is_closed is True
+
+
+def test_overlong_feed_url_is_skipped_with_warning() -> None:
+    from editorial_os_api.net.safe_fetch import FetchedPage
+    from editorial_os_api.vertical_onboarding.site_profile import build_site_suggestion
+
+    long_href = "https://acme.example/feed?" + "a" * 2100
+    html = (
+        "<html><head><title>Acme</title>"
+        f'<link rel="alternate" type="application/rss+xml" href="{long_href}">'
+        '<link rel="alternate" type="application/rss+xml" href="/ok.xml">'
+        "</head></html>"
+    )
+    page = FetchedPage(
+        final_url="https://acme.example/", status=200, text=html, content_type="text/html"
+    )
+    suggestion = build_site_suggestion(page)
+    assert [f.url for f in suggestion.proposed_sources] == ["https://acme.example/ok.xml"]
+    assert "feed_url_too_long" in suggestion.warnings

@@ -457,7 +457,7 @@ class CreativeAgent:
             "draft_id": str(draft.id),
             "draft_version": draft.version,
             "draft_fingerprint": draft.input_fingerprint,
-            "vertical_pack": vertical_pack.model_dump(mode="json"),
+            "vertical_pack": vertical_pack.fingerprint_payload(),
             "planner": planner_name,
             "provider": provider_name,
         }

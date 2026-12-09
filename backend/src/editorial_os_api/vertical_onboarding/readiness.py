@@ -29,6 +29,10 @@ def default_adapter_factory(settings: Settings) -> PostizAdapter:
     )
 
 
+def _postiz_configured(settings: Settings) -> bool:
+    return bool(settings.postiz_api_key and settings.postiz_api_key.strip())
+
+
 def model_readiness(settings: Settings) -> ModelReadiness:
     """Report model configuration by name and presence only; never return secret values."""
 
@@ -63,15 +67,21 @@ def distribution_readiness(
     settings: Settings,
     adapter_factory: AdapterFactory = default_adapter_factory,
 ) -> DistributionReadiness:
-    configured = bool(settings.postiz_api_key and settings.postiz_api_key.strip())
+    configured = _postiz_configured(settings)
     if not settings.postiz_enabled:
         return DistributionReadiness(enabled=False, configured=configured, status="DISABLED")
     if not configured:
         return DistributionReadiness(enabled=True, configured=False, status="NOT_CONFIGURED")
+    adapter: PostizAdapter | None = None
     try:
-        raw = adapter_factory(settings).list_integrations()
+        adapter = adapter_factory(settings)
+        raw = adapter.list_integrations()
     except (httpx.HTTPError, ValueError):
         return DistributionReadiness(enabled=True, configured=True, status="UNREACHABLE")
+    finally:
+        close = getattr(adapter, "close", None)
+        if callable(close):
+            close()
     integrations = [
         IntegrationInfo(
             id=str(item["id"]),
@@ -103,12 +113,12 @@ def setup_readiness(settings: Settings) -> SetupReadiness:
         model=model_readiness(settings),
         distribution=DistributionReadiness(
             enabled=settings.postiz_enabled,
-            configured=bool(settings.postiz_api_key and settings.postiz_api_key.strip()),
+            configured=_postiz_configured(settings),
             status=(
                 "DISABLED"
                 if not settings.postiz_enabled
                 else "READY"
-                if settings.postiz_api_key
+                if _postiz_configured(settings)
                 else "NOT_CONFIGURED"
             ),
         ),

@@ -10,6 +10,8 @@ from editorial_os_api.vertical_onboarding.contracts import SiteProfileSuggestion
 from editorial_os_api.vertical_packs.builtin import generic_demo_pack
 from editorial_os_api.vertical_packs.registry import ProposedSource
 
+MAX_FEED_URL_LENGTH = 2000  # mirrors ProposedSource.url max_length
+
 MAX_FEEDS = 10
 _FEED_TYPES = {
     "application/rss+xml": "RSS",
@@ -121,6 +123,10 @@ def build_site_suggestion(page: FetchedPage) -> SiteProfileSuggestion:
     for href, kind, feed_title in parser.feeds:
         absolute = urljoin(page.final_url, href)
         if urlsplit(absolute).scheme not in {"http", "https"} or absolute in seen:
+            continue
+        if len(absolute) > MAX_FEED_URL_LENGTH:
+            if "feed_url_too_long" not in warnings:
+                warnings.append("feed_url_too_long")
             continue
         seen.add(absolute)
         feeds.append(

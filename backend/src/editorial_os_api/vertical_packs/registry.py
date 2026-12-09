@@ -6,12 +6,13 @@ import socket
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from editorial_os_api.domain.enums import AuditActorKind, EvidenceTier, SourceKind
@@ -75,6 +76,10 @@ class StalePackError(VerticalPackRegistryError):
     """The caller reviewed a different pack content than the stored one."""
 
 
+class ActivationConflictError(VerticalPackRegistryError):
+    """Another activation or edit of the same key won a concurrent race."""
+
+
 class UnknownVerticalPackError(VerticalPackRegistryError):
     status_code = 404
 
@@ -88,8 +93,29 @@ def owned_registry_id(key: str) -> str:
     return f"vertical-pack:{key}"
 
 
+def _normalize_feed_url(url: str) -> str:
+    """Lower-case the case-insensitive parts (scheme, host); keep path and query as given."""
+
+    cleaned = url.strip()
+    try:
+        parts = urlsplit(cleaned)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return cleaned.lower()
+    if not parts.scheme or host is None:
+        return cleaned.lower()
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    if parts.username is not None:
+        credentials = parts.username + (f":{parts.password}" if parts.password is not None else "")
+        netloc = f"{credentials}@{netloc}"
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, parts.fragment))
+
+
 def feed_source_key(url: str) -> str:
-    return hashlib.sha256(url.strip().lower().encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(_normalize_feed_url(url).encode("utf-8")).hexdigest()[:16]
 
 
 class VerticalPackRegistry:
@@ -220,55 +246,91 @@ class VerticalPackRegistry:
     ) -> VerticalPackView:
         if key in builtin_keys():
             raise ReservedVerticalKeyError(f"Vertical key {key!r} is reserved.")
-        with self._session_factory.begin() as session:
-            row = self._row(session, key, version, lock=True)
-            if row is None:
-                raise UnknownVerticalPackError(
-                    f"Unknown vertical pack {key!r} version {version!r}."
+        # DNS validation happens before any row lock is taken so a slow resolver cannot
+        # hold the transaction (and the key's activation lock) open.
+        validated = self._prevalidate_sources(key, version)
+        try:
+            with self._session_factory.begin() as session:
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": key}
                 )
-            if row.pack_sha256 != expected_sha256:
-                raise StalePackError("Pack content changed since it was reviewed.")
-            if row.status == "ACTIVE":
-                return self._view(row, self._source_ids(session, row))
-            if row.status == "RETIRED":
-                raise ImmutablePackVersionError("A retired version cannot be reactivated.")
+                return self._activate_locked(
+                    session, key, version, expected_sha256, actor, validated
+                )
+        except IntegrityError as exc:
+            raise ActivationConflictError(
+                f"Concurrent activation of {key!r}; retry the request."
+            ) from exc
 
-            pack = VerticalPack.model_validate(row.pack)
-            specs = self._source_specs(pack, row.proposed_sources)
+    def _prevalidate_sources(self, key: str, version: str) -> list[dict[str, object]] | None:
+        with self._session_factory() as session:
+            row = self._row(session, key, version)
+            if row is None or row.status != "DRAFT":
+                return None
+            proposals = list(row.proposed_sources)
+        for raw in proposals:
+            proposal = ProposedSource.model_validate(raw)
+            if proposal.accepted:
+                assert_public_url(proposal.url, resolver=self._resolver)
+        return proposals
 
-            previous = session.scalars(
-                select(VerticalPackRecord)
-                .where(VerticalPackRecord.key == key, VerticalPackRecord.status == "ACTIVE")
-                .with_for_update()
-            ).all()
-            for old in previous:
-                old.status = "RETIRED"
-            session.flush()
+    def _activate_locked(
+        self,
+        session: Session,
+        key: str,
+        version: str,
+        expected_sha256: str,
+        actor: str,
+        validated: list[dict[str, object]] | None,
+    ) -> VerticalPackView:
+        row = self._row(session, key, version, lock=True)
+        if row is None:
+            raise UnknownVerticalPackError(f"Unknown vertical pack {key!r} version {version!r}.")
+        if row.pack_sha256 != expected_sha256:
+            raise StalePackError("Pack content changed since it was reviewed.")
+        if row.status == "ACTIVE":
+            return self._view(row, self._source_ids(session, row))
+        if row.status == "RETIRED":
+            raise ImmutablePackVersionError("A retired version cannot be reactivated.")
+        if validated is None or list(row.proposed_sources) != validated:
+            raise StalePackError("Proposed sources changed during activation; retry the request.")
 
-            now = utcnow()
-            row.status = "ACTIVE"
-            row.activated_by = actor
-            row.activated_at = now
-            row.updated_at = now
-            ids = reconcile_owned_sources(
-                session,
-                registry_id=owned_registry_id(key),
-                vertical_key=key,
-                specs=specs,
-                disable_missing=True,
-            )
-            self._audit(
-                session,
-                "vertical_pack.activated",
-                row,
-                actor,
-                {
-                    "pack_sha256": row.pack_sha256,
-                    "retired_versions": [old.version for old in previous],
-                    "sources": len(ids),
-                },
-            )
-            return self._view(row, ids)
+        pack = VerticalPack.model_validate(row.pack)
+        specs = self._source_specs(pack, row.proposed_sources)
+
+        previous = session.scalars(
+            select(VerticalPackRecord)
+            .where(VerticalPackRecord.key == key, VerticalPackRecord.status == "ACTIVE")
+            .with_for_update()
+        ).all()
+        for old in previous:
+            old.status = "RETIRED"
+        session.flush()
+
+        now = utcnow()
+        row.status = "ACTIVE"
+        row.activated_by = actor
+        row.activated_at = now
+        row.updated_at = now
+        ids = reconcile_owned_sources(
+            session,
+            registry_id=owned_registry_id(key),
+            vertical_key=key,
+            specs=specs,
+            disable_missing=True,
+        )
+        self._audit(
+            session,
+            "vertical_pack.activated",
+            row,
+            actor,
+            {
+                "pack_sha256": row.pack_sha256,
+                "retired_versions": [old.version for old in previous],
+                "sources": len(ids),
+            },
+        )
+        return self._view(row, ids)
 
     def _source_specs(
         self, pack: VerticalPack, proposals: list[dict[str, object]]
@@ -278,7 +340,6 @@ class VerticalPackRegistry:
             proposal = ProposedSource.model_validate(raw)
             if not proposal.accepted:
                 continue
-            assert_public_url(proposal.url, resolver=self._resolver)
             key = feed_source_key(proposal.url)
             specs[key] = SourceRegistration(
                 name=proposal.title or urlsplit(proposal.url).hostname or proposal.url,
